@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
 
   char buffer[1024];
   while (true) {
-    int bytes_recieved = recv(client_fd, buffer, strlen(buffer), 0);
+    int bytes_recieved = recv(client_fd, buffer, sizeof(buffer), 0);
     if (bytes_recieved <= 0) {
       break;
     }
