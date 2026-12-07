@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
          (socklen_t *)&client_addr_len);
   std::cout << "Client connected\n";
   
-  const char *response = "PONG\r\n";
+  const char *response = "+PONG\r\n";
 
   send(client_fd, response, strlen(response), 0);
 
