@@ -132,6 +132,16 @@ static string execute(vector<string> &args) {
     }
     return resp::integer_result(static_cast<long long>(list.size()));
   }
+  if (cmd == "LPUSH") {
+    if (args.size() < 3) {
+      return resp::error("ERR wrong number of arguments");
+    }
+    auto &list = list_store[args[1]];
+    for (size_t i = 2; i < args.size(); ++i) {
+      list.insert(list.begin(), args[i]);
+    }
+    return resp::integer_result(static_cast<long long>(list.size()));
+  }
   if (cmd == "LRANGE") {
     if (args.size() != 4) {
       return resp::error("ERR wrong number of arguments for 'lrange' command");
