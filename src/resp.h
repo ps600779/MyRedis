@@ -15,7 +15,7 @@ enum class ParseStatus {Ok, Incomplete, Error };
 struct ParseResult {
     ParseStatus status;
     vector<string> args; // {"ECHO", "hey"}
-    size_t consumed;    // bytes consumed   
+    size_t consumed = 0;    // bytes consumed   
 };
 
 inline bool read_line(const string &buf, size_t pos, string &line, size_t &next) {
@@ -61,9 +61,11 @@ inline ParseResult parse_command(string &buf) {
     vector<string> args;
 
     for (long i = 0; i < count; i++) {
-        if (pos > buf.size()) {
+
+        if (pos >= buf.size()) {
             return res;
         }
+
         if (buf[pos] != '$') {
             res.status = ParseStatus::Error;
             return res;
