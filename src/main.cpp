@@ -12,11 +12,12 @@
 #include <sys/types.h>
 #include <thread>
 #include <unistd.h>
-#include <utility>
+#include <unordered_map>
+
+unordered_map<string, string> store;
 
 static string to_upper(string s) {
-  transform(s.begin(), s.end(), s.begin(),
-            [](unsigned char c) { return toupper(c); });
+  transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return toupper(c); });
   return s;
 }
 
@@ -24,23 +25,34 @@ static string execute(vector<string> &args) {
   if (args.empty()) {
     return resp::error("ERR empty command");
   }
-
   string cmd = to_upper(args[0]);
-
   if (cmd == "PING") {
-    return args.size() > 1 ? resp::bulk_string(args[1])
-                           : resp::simple_string("PONG");
+    return args.size() > 1 ? resp::bulk_string(args[1]) : resp::simple_string("PONG");
   }
-
   if (cmd == "ECHO") {
-    cout << "Hi from echo";
     if (args.size() != 2) {
       return resp::error("ERR wrong number of arguments");
     }
-
     return resp::bulk_string(args[1]);
   }
+  if (cmd == "SET") {
+    if(args.size() != 3) {
+      return resp::error("ERR wrong number of arguments");
+    }
+    //handle the set and get of the
+    store[args[1]] = args[2];
 
+    return resp::simple_string("OK");
+  }
+  if (cmd == "GET") {
+    if(args.size() != 2) {
+      return resp::error("ERR wrong number of arguments");
+    }
+    if(store.find(args[1]) == store.end()) {
+      return resp::null_bulk_string();
+    }
+    return resp::bulk_string(store[args[1]]);
+  }
   return resp::error("ERR unknown Command " + args[0] + "\n");
 }
 
@@ -104,8 +116,7 @@ int main(int argc, char **argv) {
   server_addr.sin_addr.s_addr = INADDR_ANY;
   server_addr.sin_port = htons(6379);
 
-  if (bind(server_fd, (struct sockaddr *)&server_addr, sizeof(server_addr)) !=
-      0) {
+  if (::bind(server_fd, (struct sockaddr *)&server_addr, sizeof(server_addr)) != 0) {
     cerr << "Failed to bind to port 6379\n";
     return 1;
   }
