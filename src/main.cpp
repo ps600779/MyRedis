@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cctype>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <ctype.h>
@@ -14,10 +16,23 @@
 #include <unistd.h>
 #include <unordered_map>
 
-unordered_map<string, string> store;
+struct Entry {
+  string value;
+  int64_t expiry;
+};
+
+int64_t current_time_ms() {
+  using namespace chrono;
+
+  return duration_cast<milliseconds>(system_clock::now().time_since_epoch())
+      .count();
+}
+
+unordered_map<string, Entry> store;
 
 static string to_upper(string s) {
-  transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return toupper(c); });
+  transform(s.begin(), s.end(), s.begin(),
+            [](unsigned char c) { return toupper(c); });
   return s;
 }
 
@@ -27,7 +42,8 @@ static string execute(vector<string> &args) {
   }
   string cmd = to_upper(args[0]);
   if (cmd == "PING") {
-    return args.size() > 1 ? resp::bulk_string(args[1]) : resp::simple_string("PONG");
+    return args.size() > 1 ? resp::bulk_string(args[1])
+                           : resp::simple_string("PONG");
   }
   if (cmd == "ECHO") {
     if (args.size() != 2) {
@@ -36,22 +52,72 @@ static string execute(vector<string> &args) {
     return resp::bulk_string(args[1]);
   }
   if (cmd == "SET") {
-    if(args.size() != 3) {
+    if (args.size() != 3 && args.size() != 5) {
       return resp::error("ERR wrong number of arguments");
     }
-    //handle the set and get of the
-    store[args[1]] = args[2];
 
+    int64_t expiry = -1;
+
+    if (args.size() == 5) {
+      string option = to_upper(args[3]);
+
+      if (option != "PX" && option != "EX") {
+        return resp::error("ERR Syntax error");
+      }
+
+      if (option == "PX") {
+        try {
+          int64_t milliseconds = stoll(args[4]);
+
+          if (milliseconds <= 0) {
+            return resp::error("ERR invalid expire time in 'set' command");
+          }
+
+          expiry = current_time_ms() + milliseconds;
+
+        } catch (...) {
+          return resp::error("ERR invalid expire time in 'set' command");
+        }
+      } else {
+        try {
+          int64_t seconds = stoll(args[4]);
+
+          if (seconds <= 0) {
+            return resp::error("ERR invalid expire time in 'set' command");
+          }
+          int64_t milliseconds = seconds * 1000;
+          expiry = current_time_ms() + milliseconds;
+
+        } catch (...) {
+          return resp::error("ERR invalid expire time in 'set' command");
+        }
+      }
+    }
+    store[args[1]] = {args[2], expiry};
     return resp::simple_string("OK");
   }
   if (cmd == "GET") {
-    if(args.size() != 2) {
+    if (args.size() != 2) {
       return resp::error("ERR wrong number of arguments");
     }
-    if(store.find(args[1]) == store.end()) {
+
+    auto it = store.find(args[1]);
+
+    if (it == store.end()) {
       return resp::null_bulk_string();
     }
-    return resp::bulk_string(store[args[1]]);
+
+    // Check if the key has an expiry.
+    if (it->second.expiry != -1) {
+
+      // Check whether the expiry time has passed.
+      if (current_time_ms() >= it->second.expiry) {
+        store.erase(it);
+        return resp::null_bulk_string();
+      }
+    }
+
+    return resp::bulk_string(it->second.value);
   }
   return resp::error("ERR unknown Command " + args[0] + "\n");
 }
@@ -116,7 +182,8 @@ int main(int argc, char **argv) {
   server_addr.sin_addr.s_addr = INADDR_ANY;
   server_addr.sin_port = htons(6379);
 
-  if (::bind(server_fd, (struct sockaddr *)&server_addr, sizeof(server_addr)) != 0) {
+  if (::bind(server_fd, (struct sockaddr *)&server_addr, sizeof(server_addr)) !=
+      0) {
     cerr << "Failed to bind to port 6379\n";
     return 1;
   }
