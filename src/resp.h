@@ -111,6 +111,27 @@ inline string bulk_string(const string &s) {
   return "$" + to_string(s.size()) + "\r\n" + s + "\r\n";
 }
 inline string null_bulk_string() { return "$-1\r\n"; }
-inline string integer_result(long long n) { return ":" + to_string(n) + "\r\n"; }
+inline string integer_result(long long n) {
+  return ":" + to_string(n) + "\r\n";
+}
+
+inline string bulk_array(const vector<string> &items) {
+  string out = "*" + to_string(items.size()) + "\r\n";
+  for (const auto &item : items) {
+    out += bulk_string(item);
+  }
+  return out;
+}
+
+inline string raw_array(const vector<string> &encoded_items) {
+  string out = "*" + to_string(encoded_items.size()) + "\r\n";
+  for (const auto &e : encoded_items) {
+    out += e;
+  }
+  return out;
+}
+
+inline string empty_array() { return "*0\r\n"; }
+inline string null_array() { return "*-1\r\n"; }
 
 } // namespace resp

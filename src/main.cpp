@@ -132,6 +132,24 @@ static string execute(vector<string> &args) {
     }
     return resp::integer_result(static_cast<long long>(list.size()));
   }
+  if (cmd == "LRANGE") {
+    if (args.size() != 4) {
+      return resp::error("ERR wrong number of arguments");
+    }
+
+    string list_key = args[1];
+    int start = stoi(args[2]);
+    int stop = min(stoi(args[3]), (int) list_store[list_key].size());
+
+    if((list_store.find(list_key) == list_store.end()) || start >= list_store[list_key].size() || start > stop) {
+      return resp::empty_array();
+    }
+
+    const vector<string> result(list_store[list_key].begin() + start, list_store[list_key].begin() + stop + 1);
+
+    return resp::bulk_array(result);
+  }
+
   return resp::error("ERR unknown Command " + args[0] + "\n");
 }
 
