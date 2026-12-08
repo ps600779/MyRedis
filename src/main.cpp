@@ -1,99 +1,145 @@
+#include "resp.h"
+#include <algorithm>
 #include <arpa/inet.h>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <ctype.h>
 #include <iostream>
 #include <netdb.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/types.h>
-#include <unistd.h>
 #include <thread>
+#include <unistd.h>
 
-void handle_client(int client_fd) {
-    char buffer[1024];
+static string to_upper(string s) {
+  transform(s.begin(), s.end(), s.begin(),
+            [](unsigned char c) { return toupper(c); });
+  return s;
+}
 
-    while (true) {
-        int bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
+static string execute(vector<string> &args) {
+  if (args.empty()) {
+    return resp::error("ERR empty command");
+  }
 
-        if (bytes_received <= 0) {
-            break;
-        }
+  string cmd = to_upper(args[0]);
 
-        const char *response = "+PONG\r\n";
+  if (cmd == "PING") {
+    return args.size() > 1 ? resp::bulk_string(args[1])
+                           : resp::simple_string("PONG");
+  }
 
-        send(client_fd, response, strlen(response), 0);
+  if (cmd == "ECHO") {
+    if (args.size() != 2) {
+      return resp::error("ERR wrong number of arguments");
     }
 
-    close(client_fd);
+    return resp::bulk_string(args[1]);
+  }
+
+  return resp::error("ERR unknown Command " + args[0] + "\n");
+}
+
+void handle_client(int client_fd) {
+  char chunk[4096];
+  std::string buffer; // accumulates bytes, since TCP can split/merge messages
+
+  while (true) {
+    ssize_t n = recv(client_fd, chunk, sizeof(chunk), 0);
+    if (n <= 0)
+      break;
+    buffer.append(chunk, n);
+
+    // Process every complete command currently in the buffer (handles
+    // pipelining)
+    while (true) {
+      auto result = resp::parse_command(buffer);
+
+      if (result.status == resp::ParseStatus::Incomplete)
+        break;
+
+      if (result.status == resp::ParseStatus::Error) {
+        std::string err = resp::error("ERR protocol error");
+        send(client_fd, err.data(), err.size(), 0);
+        close(client_fd);
+        return;
+      }
+
+      std::string reply = execute(result.args);
+      send(client_fd, reply.data(), reply.size(), 0);
+      buffer.erase(0, result.consumed);
+    }
+  }
+
+  close(client_fd);
 }
 
 int main(int argc, char **argv) {
 
-    std::cout << std::unitbuf;
-    std::cerr << std::unitbuf;
+  cout << unitbuf;
+  cerr << unitbuf;
 
-    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+  int server_fd = socket(AF_INET, SOCK_STREAM, 0);
 
-    if (server_fd < 0) {
-        std::cerr << "Failed to create server socket\n";
-        return 1;
+  if (server_fd < 0) {
+    cerr << "Failed to create server socket\n";
+    return 1;
+  }
+
+  int reuse = 1;
+
+  if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) <
+      0) {
+    cerr << "setsockopt failed\n";
+    return 1;
+  }
+
+  struct sockaddr_in server_addr{};
+
+  server_addr.sin_family = AF_INET;
+  server_addr.sin_addr.s_addr = INADDR_ANY;
+  server_addr.sin_port = htons(6379);
+
+  if (bind(server_fd, (struct sockaddr *)&server_addr, sizeof(server_addr)) !=
+      0) {
+    cerr << "Failed to bind to port 6379\n";
+    return 1;
+  }
+
+  int connection_backlog = 5;
+
+  if (listen(server_fd, connection_backlog) != 0) {
+    cerr << "listen failed\n";
+    return 1;
+  }
+
+  cout << "Redis server listening on port 6379\n";
+
+  while (true) {
+
+    struct sockaddr_in client_addr{};
+    socklen_t client_addr_len = sizeof(client_addr);
+
+    int client_fd =
+        accept(server_fd, (struct sockaddr *)&client_addr, &client_addr_len);
+
+    if (client_fd < 0) {
+      cerr << "Failed to accept client\n";
+      continue;
     }
 
-    int reuse = 1;
+    cout << "Client connected\n";
 
-    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR,
-                   &reuse, sizeof(reuse)) < 0) {
-        std::cerr << "setsockopt failed\n";
-        return 1;
-    }
+    // Create a separate thread for every client.
+    thread client_thread(handle_client, client_fd);
 
-    struct sockaddr_in server_addr{};
+    // Allow the thread to execute independently.
+    client_thread.detach();
+  }
 
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_addr.s_addr = INADDR_ANY;
-    server_addr.sin_port = htons(6379);
+  close(server_fd);
 
-    if (bind(server_fd, (struct sockaddr *)&server_addr,
-             sizeof(server_addr)) != 0) {
-        std::cerr << "Failed to bind to port 6379\n";
-        return 1;
-    }
-
-    int connection_backlog = 5;
-
-    if (listen(server_fd, connection_backlog) != 0) {
-        std::cerr << "listen failed\n";
-        return 1;
-    }
-
-    std::cout << "Redis server listening on port 6379\n";
-
-    while (true) {
-
-        struct sockaddr_in client_addr{};
-        socklen_t client_addr_len = sizeof(client_addr);
-
-        int client_fd = accept(
-            server_fd,
-            (struct sockaddr *)&client_addr,
-            &client_addr_len
-        );
-
-        if (client_fd < 0) {
-            std::cerr << "Failed to accept client\n";
-            continue;
-        }
-
-        std::cout << "Client connected\n";
-
-        // Create a separate thread for every client.
-        std::thread client_thread(handle_client, client_fd);
-
-        // Allow the thread to execute independently.
-        client_thread.detach();
-    }
-
-    close(server_fd);
-
-    return 0;
+  return 0;
 }
