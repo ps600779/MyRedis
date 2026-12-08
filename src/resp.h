@@ -32,7 +32,7 @@ inline ParseResult parse_command(string &buf) {
         return res;
     }
 
-    if (buf[0] == '*') {
+    if (buf[0] != '*') {
         res.status = ParseStatus::Error;
         return res;
     }
