@@ -15,6 +15,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <vector>
 
 struct Entry {
   string value;
@@ -27,6 +28,8 @@ int64_t current_time_ms() {
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch())
       .count();
 }
+
+unordered_map<string, vector<string>> list_store;
 
 unordered_map<string, Entry> store;
 
@@ -93,7 +96,9 @@ static string execute(vector<string> &args) {
         }
       }
     }
+
     store[args[1]] = {args[2], expiry};
+
     return resp::simple_string("OK");
   }
   if (cmd == "GET") {
@@ -106,7 +111,6 @@ static string execute(vector<string> &args) {
     if (it == store.end()) {
       return resp::null_bulk_string();
     }
-
     // Check if the key has an expiry.
     if (it->second.expiry != -1) {
 
@@ -116,8 +120,17 @@ static string execute(vector<string> &args) {
         return resp::null_bulk_string();
       }
     }
-
     return resp::bulk_string(it->second.value);
+  }
+  if (cmd == "RPUSH") {
+    if (args.size() < 3) {
+      return resp::error("ERR wrong number of arguments");
+    }
+    auto &list = list_store[args[1]];
+    for (size_t i = 2; i < args.size(); ++i) {
+      list.push_back(args[i]);
+    }
+    return resp::integer_result(static_cast<long long>(list.size()));
   }
   return resp::error("ERR unknown Command " + args[0] + "\n");
 }
