@@ -33,6 +33,7 @@ static string execute(vector<string> &args) {
   }
 
   if (cmd == "ECHO") {
+    cout << "Hi from echo";
     if (args.size() != 2) {
       return resp::error("ERR wrong number of arguments");
     }
