@@ -93,7 +93,7 @@ inline ParseResult parse_command(string &buf) {
     }
 
     res.status = ParseStatus::Ok;
-    res.args = move(args);
+    res.args = std::move(args);
     res.consumed = pos;
 
     return res;
