@@ -191,6 +191,20 @@ static string execute(vector<string> &args) {
 
     return resp::integer_result(it->second.size());
   }
+  if (cmd == "LPOP") {
+    if (args.size() != 2) {
+      return resp::error("ERR wrong number of aguments of 'lpop command'");
+    }
+
+    auto it = list_store.find(args[1]);
+    if (it == list_store.end() || it->second.size() == 0) return resp::null_bulk_string();
+
+    string value = it->second[0];
+    
+    it->second.erase(it->second.begin());
+
+    return resp::bulk_string(value);
+  }
 
   return resp::error("ERR unknown Command " + args[0] + "\n");
 }
