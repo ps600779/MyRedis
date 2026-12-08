@@ -179,6 +179,18 @@ static string execute(vector<string> &args) {
     vector<string> slice(list.begin() + start, list.begin() + stop + 1);
     return resp::bulk_array(slice);
   }
+  if (cmd == "LLEN") {
+    if (args.size() != 2) {
+      return resp::error("ERR wrong number of arguments for 'llen' command");
+    }
+
+    auto it = list_store.find(args[1]);
+    if (it == list_store.end()) {
+      return resp::integer_result(0);
+    }
+
+    return resp::integer_result(it->second.size());
+  }
 
   return resp::error("ERR unknown Command " + args[0] + "\n");
 }
