@@ -3,11 +3,15 @@
 #include <arpa/inet.h>
 #include <cctype>
 #include <chrono>
+#include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <ctype.h>
 #include <iostream>
+#include <mutex>
 #include <netdb.h>
 #include <string>
 #include <sys/socket.h>
@@ -29,9 +33,42 @@ int64_t current_time_ms() {
       .count();
 }
 
+std::mutex store_mutex; // guards list_store and kv_store
+
 unordered_map<string, vector<string>> list_store;
 
-unordered_map<string, Entry> store;
+unordered_map<string, Entry> kv_store;
+
+// One per client blocked in BLPOP. All fields are guarded by store_mutex.
+struct Waiter {
+  std::condition_variable cv;
+  vector<string> keys;
+  vector<string> result; // {key, value} once served
+};
+
+// For each key, blocked clients in arrival order.
+unordered_map<string, deque<Waiter *>> waiters;
+
+// Caller must hold store_mutex.
+static void remove_waiter(Waiter *w) {
+  for (const auto &key : w->keys) {
+    auto &q = waiters[key];
+    q.erase(std::remove(q.begin(), q.end(), w), q.end());
+  }
+}
+
+// Hand elements to the longest-waiting clients. Caller must hold store_mutex.
+static void serve_waiters(const string &key) {
+  auto &list = list_store[key];
+  auto &q = waiters[key];
+  while (!list.empty() && !q.empty()) {
+    Waiter *w = q.front();
+    remove_waiter(w);
+    w->result = {key, list.front()};
+    list.erase(list.begin());
+    w->cv.notify_one();
+  }
+}
 
 static string to_upper(string s) {
   transform(s.begin(), s.end(), s.begin(),
@@ -54,6 +91,10 @@ static string execute(vector<string> &args) {
     }
     return resp::bulk_string(args[1]);
   }
+
+  // Everything below may touch the shared stores.
+  std::unique_lock<std::mutex> lock(store_mutex);
+
   if (cmd == "SET") {
     if (args.size() != 3 && args.size() != 5) {
       return resp::error("ERR wrong number of arguments");
@@ -97,7 +138,7 @@ static string execute(vector<string> &args) {
       }
     }
 
-    store[args[1]] = {args[2], expiry};
+    kv_store[args[1]] = {args[2], expiry};
 
     return resp::simple_string("OK");
   }
@@ -106,9 +147,9 @@ static string execute(vector<string> &args) {
       return resp::error("ERR wrong number of arguments");
     }
 
-    auto it = store.find(args[1]);
+    auto it = kv_store.find(args[1]);
 
-    if (it == store.end()) {
+    if (it == kv_store.end()) {
       return resp::null_bulk_string();
     }
     // Check if the key has an expiry.
@@ -116,7 +157,7 @@ static string execute(vector<string> &args) {
 
       // Check whether the expiry time has passed.
       if (current_time_ms() >= it->second.expiry) {
-        store.erase(it);
+        kv_store.erase(it);
         return resp::null_bulk_string();
       }
     }
@@ -130,7 +171,9 @@ static string execute(vector<string> &args) {
     for (size_t i = 2; i < args.size(); ++i) {
       list.push_back(args[i]);
     }
-    return resp::integer_result(static_cast<long long>(list.size()));
+    auto size = static_cast<long long>(list.size());
+    serve_waiters(args[1]);
+    return resp::integer_result(size);
   }
   if (cmd == "LPUSH") {
     if (args.size() < 3) {
@@ -140,7 +183,9 @@ static string execute(vector<string> &args) {
     for (size_t i = 2; i < args.size(); ++i) {
       list.insert(list.begin(), args[i]);
     }
-    return resp::integer_result(static_cast<long long>(list.size()));
+    auto size = static_cast<long long>(list.size());
+    serve_waiters(args[1]);
+    return resp::integer_result(size);
   }
   if (cmd == "LRANGE") {
     if (args.size() != 4) {
@@ -192,36 +237,86 @@ static string execute(vector<string> &args) {
     return resp::integer_result(it->second.size());
   }
   if (cmd == "LPOP") {
-    if (args.size() < 2) {
-      return resp::error("ERR wrong number of aguments of 'lpop command'");
+    if (args.size() != 2 && args.size() != 3) {
+      return resp::error("ERR wrong number of arguments for 'lpop' command");
     }
-    int count = 1;
-    auto it = list_store.find(args[1]);
-    if (it == list_store.end() || it->second.size() == 0)
-      return resp::null_bulk_string();
 
-    if (args.size() > 2) {
-      count = stoi(args[2]);
-      vector<string> res;
-      while (count--) {
-        string value = it->second[0];
-
-        it->second.erase(it->second.begin());
-
-         res.push_back(value);
+    long long count = 1;
+    if (args.size() == 3) {
+      try {
+        count = stoll(args[2]);
+      } catch (...) {
+        return resp::error("ERR value is not an integer or out of range");
       }
+      if (count < 0) {
+        return resp::error("ERR value is out of range, must be positive");
+      }
+    }
 
+    auto it = list_store.find(args[1]);
+    if (it == list_store.end() || it->second.empty()) {
+      return resp::null_bulk_string();
+    }
+
+    auto &list = it->second;
+
+    if (args.size() == 3) {
+      auto n = min(static_cast<size_t>(count), list.size());
+      vector<string> res(list.begin(), list.begin() + n);
+      list.erase(list.begin(), list.begin() + n);
       return resp::bulk_array(res);
     }
 
-      string value = it->second[0];
-
-      it->second.erase(it->second.begin());
-
-      return resp::bulk_string(value);
+    string value = list.front();
+    list.erase(list.begin());
+    return resp::bulk_string(value);
   }
 
-  return resp::error("ERR unknown Command " + args[0] + "\n");
+  if (cmd == "BLPOP") {
+    if (args.size() < 3) {
+      return resp::error("ERR wrong number of arguments for 'blpop' command");
+    }
+
+    double timeout;
+    try {
+      timeout = stod(args.back());
+    } catch (...) {
+      return resp::error("ERR timeout is not a float or out of range");
+    }
+    if (!std::isfinite(timeout) || timeout < 0 || timeout > 1e9) {
+      return resp::error("ERR timeout is not a float or out of range");
+    }
+
+    Waiter w;
+    w.keys.assign(args.begin() + 1, args.end() - 1);
+
+    // Data already available: return it without blocking.
+    for (const auto &key : w.keys) {
+      auto it = list_store.find(key);
+      if (it != list_store.end() && !it->second.empty()) {
+        string value = it->second.front();
+        it->second.erase(it->second.begin());
+        return resp::bulk_array({key, value});
+      }
+    }
+
+    for (const auto &key : w.keys) {
+      waiters[key].push_back(&w);
+    }
+
+    // wait() releases the mutex while sleeping and re-locks it on wake.
+    auto served = [&w] { return !w.result.empty(); };
+    if (timeout == 0) {
+      w.cv.wait(lock, served);
+    } else if (!w.cv.wait_for(lock, std::chrono::duration<double>(timeout),
+                              served)) {
+      remove_waiter(&w);
+      return "*-1\r\n"; // null array
+    }
+    return resp::bulk_array(w.result);
+  }
+
+  return resp::error("ERR unknown command " + args[0]);
 }
 
 void handle_client(int client_fd) {
