@@ -457,6 +457,22 @@ std::string execute(const std::vector<std::string>& args) {
         return resp::bulk_array(waiter.result);
     }
 
+    if(cmd == "TYPE") {
+        if(args.size() != 2) {
+            return resp::error("ERR wrong number of arguments for 'type' command");
+        }
+
+        string key = args[1];
+
+        auto it = kv_store.find(key);
+
+        if(it == kv_store.end()) {
+            return resp::simple_string("none");
+        }
+
+        return resp::simple_string("string");
+    }
+
     return resp::error("ERR unknown command " + args[0]);
 }
 
